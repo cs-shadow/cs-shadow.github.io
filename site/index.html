@@ -47,14 +47,17 @@ layout: default
               {% break %}
             {% endif %}
           {% endfor %}
+          {% capture book_title %}{% include book-title.html title=book.title %}{% endcapture %}
           <article class="reading-teaser-book">
-            <img
-              src="{{ book.cover_url | default: '/assets/images/book-cover-placeholder.svg' }}"
-              alt="Cover of {{ book.title | escape }}"
-              loading="lazy"
-              onerror="this.onerror=null;this.src='/assets/images/book-cover-placeholder.svg';">
+            <a class="reading-cover" href="{{ book.goodreads_url | escape }}">
+              <img
+                src="{{ book.cover_url | default: '/assets/images/book-cover-placeholder.svg' }}"
+                alt="Cover of {{ book_title }}"
+                loading="lazy"
+                onerror="this.onerror=null;this.src='/assets/images/book-cover-placeholder.svg';">
+            </a>
             <div>
-              <h3>{{ book.title | escape }}</h3>
+              <h3>{{ book_title }}</h3>
               <p>{{ book.author | escape }}{% if review %} · <a href="{{ review.url }}">Review</a>{% endif %}</p>
             </div>
           </article>

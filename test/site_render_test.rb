@@ -9,7 +9,7 @@ require "yaml"
 class SiteRenderTest < Minitest::Test
   ROOT = File.expand_path("..", __dir__)
 
-  def test_homepage_renders_twelve_recent_books_without_archive_or_goodreads_links
+  def test_homepage_links_twelve_covers_to_goodreads_and_cleans_titles
     Dir.mktmpdir("reading-site-", ROOT) do |directory|
       source = File.join(directory, "site")
       destination = File.join(directory, "_site")
@@ -28,6 +28,9 @@ class SiteRenderTest < Minitest::Test
           "goodreads_url" => "https://www.goodreads.com/book/show/#{number}"
         }.compact
       end
+      books[0]["title"] = "Wolf Hall (Thomas Cromwell, #1)"
+      books[1]["title"] = "The Fall of Gondolin (Middle-Earth Universe)"
+      books[2]["title"] = "Book (First (edition)) & Author (Revised)"
       File.write(
         File.join(source, "_data", "goodreads_books.yml"),
         YAML.dump(books)
@@ -49,7 +52,13 @@ class SiteRenderTest < Minitest::Test
 
       homepage = File.read(File.join(destination, "index.html"))
       refute File.exist?(File.join(destination, "reading", "index.html"))
-      refute_includes homepage, "goodreads.com"
+      covers = homepage.scan(%r{<a class="reading-cover" href="([^"]+)">\s*<img\s+[^>]*?alt="([^"]+)"[^>]*>\s*</a>})
+      assert_equal books.first(12).map { |book| book["goodreads_url"] }, covers.map(&:first)
+      titles = ["Wolf Hall", "The Fall of Gondolin", "Book &amp; Author"]
+      titles.each_with_index do |title, index|
+        assert_equal "Cover of #{title}", covers[index].last
+        assert_includes homepage, "<h3>#{title}</h3>"
+      end
       refute_includes homepage, "See all reading"
       assert_includes homepage, 'href="/book-2-review/"'
       assert_includes homepage, "Book 12"

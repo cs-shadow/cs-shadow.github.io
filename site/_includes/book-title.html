@@ -1,0 +1,14 @@
+{%- assign characters = include.title | split: "" -%}
+{%- assign depth = 0 -%}
+{%- capture title_text -%}
+  {%- for character in characters -%}
+    {%- if character == "(" -%}
+      {%- assign depth = depth | plus: 1 -%}
+    {%- elsif character == ")" and depth > 0 -%}
+      {%- assign depth = depth | minus: 1 -%}
+    {%- elsif depth == 0 -%}
+      {{- character -}}
+    {%- endif -%}
+  {%- endfor -%}
+{%- endcapture -%}
+{{- title_text | normalize_whitespace | escape -}}
