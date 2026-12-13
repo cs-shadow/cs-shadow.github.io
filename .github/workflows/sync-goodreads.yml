@@ -32,10 +32,7 @@ jobs:
           token: ${{ steps.sync-token.outputs.token }}
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: '3.3'
-          bundler-cache: true
+        uses: ./.github/actions/setup-ruby
 
       - name: Sync public Goodreads shelves
         env:
