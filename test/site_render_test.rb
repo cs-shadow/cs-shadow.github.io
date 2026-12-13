@@ -52,7 +52,10 @@ class SiteRenderTest < Minitest::Test
 
       homepage = File.read(File.join(destination, "index.html"))
       refute File.exist?(File.join(destination, "reading", "index.html"))
-      covers = homepage.scan(%r{<a class="reading-cover" href="([^"]+)">\s*<img\s+[^>]*?alt="([^"]+)"[^>]*>\s*</a>})
+      covers = homepage.scan(%r{
+        <a\sclass="reading-cover"\shref="([^"]+)"\starget="_blank"\srel="noopener">
+        \s*<img\s+[^>]*?alt="([^"]+)"[^>]*>\s*</a>
+      }x)
       assert_equal books.first(12).map { |book| book["goodreads_url"] }, covers.map(&:first)
       titles = ["Wolf Hall", "The Fall of Gondolin", "Book &amp; Author"]
       titles.each_with_index do |title, index|
