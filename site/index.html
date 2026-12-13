@@ -54,8 +54,8 @@ layout: default
               loading="lazy"
               onerror="this.onerror=null;this.src='/assets/images/book-cover-placeholder.svg';">
             <div>
-              <h3>{{ book.title }}</h3>
-              <p>{{ book.author }}{% if review %} · <a href="{{ review.url }}">Review</a>{% endif %}</p>
+              <h3>{{ book.title | escape }}</h3>
+              <p>{{ book.author | escape }}{% if review %} · <a href="{{ review.url }}">Review</a>{% endif %}</p>
             </div>
           </article>
         {% endfor %}
