@@ -3,11 +3,11 @@
 
 require "csv"
 require "date"
+require "json"
 require "net/http"
+require "nokogiri"
 require "optparse"
-require "rexml/document"
 require "time"
-require "tmpdir"
 require "uri"
 require "yaml"
 
@@ -19,10 +19,6 @@ module GoodreadsSync
 
   module_function
 
-  def text(item, name)
-    item.elements[name]&.text.to_s.strip
-  end
-
   def date(value)
     return nil if value.nil? || value.strip.empty?
 
@@ -33,41 +29,66 @@ module GoodreadsSync
     nil
   end
 
-  def parse_feed(xml, shelf)
-    document = REXML::Document.new(xml)
-    channel = document.elements["rss/channel"]
-    raise Error, "response is not an RSS channel" unless channel
+  def widget_uri(user_id, shelf)
+    # Goodreads caches responses by widget ID, even across different shelves.
+    sort = shelf == "read" ? "date_read" : "date_added"
+    widget_id = "#{user_id}0#{SHELVES.index(shelf) + 1}"
+    uri = URI("https://www.goodreads.com/review/custom_widget/#{user_id}.#{shelf}")
+    uri.query = URI.encode_www_form(widget_id: widget_id, num_books: 30, shelf: shelf,
+                                    sort: sort, order: "d", show_author: true, show_cover: true,
+                                    show_title: true, show_review: false, show_rating: false)
+    uri
+  end
 
-    channel.get_elements("item").filter_map do |item|
-      id = text(item, "book_id")
-      title = text(item, "title")
-      author = text(item, "author_name")
-      next if id.empty? || title.empty? || author.empty?
+  def parse_widget(script, user_id, shelf)
+    # Decode the single-quoted JS string as data. Never run the widget script.
+    payload = script[/^\s*var widget_code\s*=\s*'([^\r\n]*)';?\s*$/, 1]
+    raise Error, "missing widget data (unexpected page or sign-in required)" unless payload
 
-      finished_date = shelf == "read" ? date(text(item, "user_read_at")) : nil
-      activity_date =
-        if shelf == "read"
-          finished_date || date(text(item, "user_date_added")) || date(text(item, "pubDate"))
-        else
-          date(text(item, "user_date_added")) || date(text(item, "pubDate"))
-        end
-      cover = %w[book_large_image_url book_medium_image_url book_image_url].lazy
-        .map { |name| text(item, name) }.find { |value| !value.empty? }
-      link = text(item, "link")
-
-      {
-        "id" => id,
-        "title" => title,
-        "author" => author,
-        "status" => shelf,
-        "activity_date" => activity_date,
-        "finished_date" => finished_date,
-        "cover_url" => cover,
-        "goodreads_url" => link.empty? ? "https://www.goodreads.com/book/show/#{id}" : link
-      }.compact
+    html = JSON.parse('"' + payload.gsub("\\'", "'") + '"')
+    container = Nokogiri::HTML.fragment(html).at_css('div[class^="gr_custom_container_"]')
+    header = container&.at_css('h2 a')&.[]("href")
+    link = URI(header.to_s)
+    unless link.is_a?(URI::HTTPS) && link.host == "www.goodreads.com" &&
+           link.path.match?(%r{\A/review/list/#{Regexp.escape(user_id)}(?:-[^/]+)?\z}) &&
+           URI.decode_www_form(link.query.to_s).include?(["shelf", shelf])
+      raise Error, "unexpected account or shelf"
     end
-  rescue REXML::ParseException => e
-    raise Error, "invalid XML: #{e.message}"
+
+    rows = container.css('div[class^="gr_custom_each_container_"]')
+    layout = container.element_children.map(&:name)
+    # Validate the footer even for an empty shelf to detect truncated responses.
+    raise Error, "unexpected widget layout" unless layout == ["h2"] + ["div"] * rows.length + %w[br center noscript]
+
+    raise Error, "no recognizable books" if rows.empty? && shelf != "currently-reading"
+
+    rows.map { |row| widget_book(row, shelf) }
+  rescue JSON::ParserError, URI::InvalidURIError, ArgumentError
+    raise Error, "invalid widget data"
+  end
+
+  def widget_book(row, shelf)
+    book = row.at_css('div[class^="gr_custom_book_container_"] a')
+    title = book&.[]("title").to_s.strip
+    author = row.at_css('div[class^="gr_custom_author_"] a')&.text.to_s.strip
+    raise Error, "missing title or author" if title.empty? || author.empty?
+
+    # The anchor points to a review. Only the cover filename identifies the edition.
+    cover = book.at_css("img")&.[]("src").to_s
+    match = cover.match(%r{
+      \A(https://i\.gr-assets\.com/images/S/compressed\.photo\.goodreads\.com/books/
+      \d+l/([1-9]\d*))\.(?:_S[XY]\d+(?:_S[XY]\d+)?_\.)?jpg\z
+    }x)
+    raise Error, "unrecognized book cover or ID for #{title}" unless match
+
+    {
+      "id" => match[2],
+      "title" => title,
+      "author" => author,
+      "status" => shelf,
+      "cover_url" => "#{match[1]}._SY475_.jpg",
+      "goodreads_url" => "https://www.goodreads.com/book/show/#{match[2]}"
+    }
   end
 
   def parse_csv(path)
@@ -93,15 +114,40 @@ module GoodreadsSync
     raise Error, "invalid CSV: #{e.message}"
   end
 
-  def fetch(uri)
-    response = Net::HTTP.get_response(uri)
-    raise Error, "Goodreads returned HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
-    raise Error, "Goodreads returned an empty response" if response.body.to_s.strip.empty?
-
-    response.body
+  def request(uri)
+    Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 5, read_timeout: 15, max_retries: 0) do |http|
+      http.get(uri.request_uri)
+    end
   end
 
-  def normalize(books)
+  def fetch(uri)
+    attempts = 0
+    begin
+      attempts += 1
+      response = request(uri)
+      return response.body.to_s if response.is_a?(Net::HTTPSuccess)
+
+      message = "Goodreads returned HTTP #{response.code}"
+      raise Error, message unless response.code == "429" || response.is_a?(Net::HTTPServerError)
+
+      raise IOError, message
+    rescue Timeout::Error, SocketError, SystemCallError, IOError => e
+      raise Error, e.message if attempts >= 3
+
+      sleep(attempts)
+      retry
+    end
+  end
+
+  def widget_books(user_id, fetcher:)
+    SHELVES.flat_map do |shelf|
+      parse_widget(fetcher.call(widget_uri(user_id, shelf)), user_id, shelf)
+    rescue Error, OpenSSL::SSL::SSLError => e
+      raise Error, "#{shelf}: #{e.message}"
+    end.uniq { |book| book.fetch("id") }
+  end
+
+  def normalize_csv(books)
     unique = {}
     books.each do |book|
       existing = unique[book.fetch("id")]
@@ -114,10 +160,6 @@ module GoodreadsSync
 
   def serialized(books)
     "# Generated by scripts/sync_goodreads.rb. Do not edit.\n" + YAML.dump(books)
-  end
-
-  def displayed(books)
-    normalize(books).first(DISPLAY_LIMIT)
   end
 
   def write_if_changed(destination, content)
@@ -134,7 +176,7 @@ module GoodreadsSync
   end
 end
 
-def main(arguments)
+def main(arguments, fetcher: GoodreadsSync.method(:fetch))
   options = {
     destination: File.expand_path("../site/_data/goodreads_books.yml", __dir__)
   }
@@ -147,22 +189,19 @@ def main(arguments)
 
   books =
     if options[:csv]
-      GoodreadsSync.parse_csv(options[:csv])
+      GoodreadsSync.normalize_csv(GoodreadsSync.parse_csv(options[:csv]))
     else
       user_id = options[:user_id] || ENV["GOODREADS_USER_ID"]
       raise GoodreadsSync::Error, "GOODREADS_USER_ID is required" unless user_id&.match?(/\A\d+\z/)
 
-      GoodreadsSync::SHELVES.flat_map do |shelf|
-        uri = URI("https://www.goodreads.com/review/list_rss/#{user_id}?shelf=#{shelf}")
-        GoodreadsSync.parse_feed(GoodreadsSync.fetch(uri), shelf)
-      end
+      GoodreadsSync.widget_books(user_id, fetcher: fetcher)
     end
 
   raise GoodreadsSync::Error, "Goodreads returned no usable books" if books.empty?
 
   changed = GoodreadsSync.write_if_changed(
     options[:destination],
-    GoodreadsSync.serialized(GoodreadsSync.displayed(books))
+    GoodreadsSync.serialized(books.first(GoodreadsSync::DISPLAY_LIMIT))
   )
   puts changed ? "Updated #{options[:destination]}" : "Reading data is already current"
   0

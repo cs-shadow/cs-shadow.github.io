@@ -31,10 +31,16 @@ jobs:
           ref: main
           token: ${{ steps.sync-token.outputs.token }}
 
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3.4'
+          bundler-cache: true
+
       - name: Sync public Goodreads shelves
         env:
           GOODREADS_USER_ID: ${{ vars.GOODREADS_USER_ID }}
-        run: ruby scripts/sync_goodreads.rb
+        run: bundle exec ruby scripts/sync_goodreads.rb
 
       - name: Commit updated reading data
         run: |

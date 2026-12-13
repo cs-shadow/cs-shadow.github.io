@@ -45,7 +45,7 @@ jobs:
         run: bundle exec jekyll build --source site --destination _site --trace --strict_front_matter
 
       - name: Test Goodreads synchronization
-        run: ruby test/sync_goodreads_test.rb
+        run: bundle exec ruby test/sync_goodreads_test.rb
 
       - name: Test reading page rendering
         run: ruby test/site_render_test.rb
