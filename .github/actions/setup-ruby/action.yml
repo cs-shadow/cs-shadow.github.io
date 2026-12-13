@@ -1,0 +1,10 @@
+name: Set up Ruby
+description: Install Ruby and cache bundled dependencies
+
+runs:
+  using: composite
+  steps:
+    - uses: ruby/setup-ruby@v1
+      with:
+        ruby-version: '3.3'
+        bundler-cache: true
